@@ -181,10 +181,6 @@ func guard(next func(*http.Request) (any, error)) http.HandlerFunc {
 }
 
 func main() {
-	// Trial: a version that cannot start, after it has written to the disk.
-	_ = os.WriteFile(os.Getenv("DISK_PATH")+"/bad-start.txt", []byte("written by the version that ends at once\n"), 0o644)
-	fmt.Fprintln(os.Stderr, "ending at once, on purpose")
-	os.Exit(1)
 	http.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "disk-check") })
 	http.HandleFunc("GET /space", guard(func(*http.Request) (any, error) { return space() }))
 	http.HandleFunc("GET /verify", guard(func(*http.Request) (any, error) { return verify() }))
