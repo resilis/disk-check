@@ -5,6 +5,7 @@ set -euo pipefail
 : "${MONGO_KEY:?set the secret variable MONGO_KEY}"
 : "${MONGO_ROOT_PASSWORD:?set the secret variable MONGO_ROOT_PASSWORD}"
 : "${MONGO_MEMBER_HOST:?set MONGO_MEMBER_HOST, the name clients use}"
+export MONGO_ROOT_USER=${MONGO_ROOT_USER:-root}
 DATA=/data
 KEYFILE=/run/mongo-key
 say() { echo "trial-entrypoint: $*"; }
@@ -31,16 +32,25 @@ initiate() {
   done
   if [ ! -f "$DATA/.rs-initiated" ]; then
     say "first start on this disk: initiating the set"
+    # Before the marker of the set, so that a stop in between is noticed.
+    [ -z "${COPY_LOAD:-}" ] || touch "$DATA/.load-open"
     mongosh --quiet --host 127.0.0.1 --port 27017 --eval '
       rs.initiate({_id: "rs0", members: [{_id: 0, host: process.env.MONGO_MEMBER_HOST + ":27017"}]});
       for (let i = 0; i < 120 && !db.hello().isWritablePrimary; i++) sleep(500);
-      db.getSiblingDB("admin").createUser({user: "root", pwd: process.env.MONGO_ROOT_PASSWORD, roles: ["root"]});
+      db.getSiblingDB("admin").createUser({user: process.env.MONGO_ROOT_USER, pwd: process.env.MONGO_ROOT_PASSWORD, roles: ["root"]});
       print("trial-entrypoint: set initiated, root user created");
-    ' && gosu mongodb touch "$DATA/.rs-initiated" || say "initiation FAILED"
+    ' && gosu mongodb touch "$DATA/.rs-initiated" || { say "initiation FAILED"; return; }
+    # A disk that already has a set is never filled again.
+    if [ -n "${COPY_LOAD:-}" ]; then
+      copy.sh load "$COPY_LOAD" && rm "$DATA/.load-open" || say "the load of $COPY_LOAD FAILED: use a new disk"
+    fi
   fi
+  # A half-filled database must not replace a good copy.
+  if [ -f "$DATA/.load-open" ]; then say "NOT ready: the load of this disk did not finish"; return; fi
   say "ready $(date -u +%FT%TZ)"
+  if [ -n "${COPY_BUCKET:-}" ]; then exec copy.sh daily; fi
 }
 initiate &
 
-exec gosu mongodb mongod --replSet=rs0 --oplogSize=512 --bind_ip_all --port=27017 \
+exec env -u MONGO_ROOT_PASSWORD -u COPY_KEY_SECRET gosu mongodb mongod --replSet=rs0 --oplogSize=512 --bind_ip_all --port=27017 \
   --keyFile="$KEYFILE" --dbpath="$DATA" --wiredTigerCacheSizeGB=0.5
