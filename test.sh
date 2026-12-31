@@ -30,6 +30,11 @@ B=$(sh_ new "$FP"); [ "$A" = "$B" ] && echo "SAME content, indexes, view, rules,
 docker exec $N-new mongosh --quiet "mongodb://backend:back-pw@shop-db-service:27017/school?replicaSet=rs0" --eval 'db.pupils.insertOne({n:-1}); "customer user writes: "+db.pupils.countDocuments({n:-1})' 2>&1 | tail -1
 docker exec $N-new mongosh --quiet "mongodb://report:rep-pw@shop-db-service:27017/school?replicaSet=rs0&authSource=admin" --eval '"own role reads: "+db.pupils.countDocuments({n:1}); ' 2>&1 | tail -1
 echo "== 2 first daily and monthly copy"; wait_ new 'saved month-'; docker logs $N-new 2>&1 | grep mongo-copy
+echo "== the app reaches itself directly: $(docker exec $N-new getent hosts shop-db-service)"
+echo "== a stop with a busy client"
+docker exec -d -e PW="$PW" $N-new mongosh --quiet "mongodb://backend:back-pw@shop-db-service:27017/school?replicaSet=rs0" --eval 'for(let i=0;i<100000;i++) db.busy.insertOne({i})'
+sleep 3; t=$(date +%s%N); docker stop -t 60 $N-new >/dev/null; echo "stopped in $(( ($(date +%s%N)-t)/1000000 )) ms"; docker start $N-new >/dev/null; sleep 12
+echo "unclean starts: $(docker logs $N-new 2>&1 | grep -c 'Detected unclean shutdown')"; sh_ new 'const c=db.getSiblingDB("school").busy; "busy rows "+(c.countDocuments({})>0); c.drop()' >/dev/null
 echo "== 3 restart keeps data and does not load again"; docker restart -t 60 $N-new >/dev/null; sleep 12; docker logs --since 13s $N-new 2>&1 | grep -E 'trial-entrypoint: (ready|disk|first)|mongo-copy'; docker exec $N-new sh -c 'echo "environment of mongod readable: $(gosu mongodb cat /proc/1/environ | tr "\0" "\n" | grep -c =) lines"'; sh_ new '"after restart: "+db.getSiblingDB("school").pupils.countDocuments({})'
 echo "== 4 a copy taken while clients write, restored on a new disk"
 docker exec -d -e PW="$PW" $N-new mongosh --quiet --host 127.0.0.1 --eval 'db.getSiblingDB("admin").auth("root",process.env.PW); const w=db.getSiblingDB("school").live; for(let i=0;i<4000;i++) w.insertOne({i})'

@@ -11,11 +11,18 @@ KEYFILE=/run/mongo-key
 say() { echo "trial-entrypoint: $*"; }
 
 say "start $(date -u +%FT%TZ) uid=$(id -u) memory_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo)"
-# mongod must find itself under the member's name.
+# mongod must reach itself under the member's name directly, not through the host.
+# The file may be a mount, so it is written and not replaced.
+own_name() { # own_name <name> <hosts file>
+  local rest
+  rest=$(awk -v own="$1" '
+    /^[[:space:]]*#/ || NF == 0 { print; next }
+    { line = $1; for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i != own) line = line " " $i
+      if (line != $1) print line }' "$2")
+  printf '127.0.0.1 %s\n%s\n' "$1" "$rest" > "$2"
+}
 for name in "$MONGO_MEMBER_HOST" ${MONGO_OWN_NAMES:-}; do
-  if grep -qE "[[:space:]]${name}\$" /etc/hosts; then say "hosts: $name already there"
-  elif echo "127.0.0.1 $name" >> /etc/hosts 2>/dev/null; then say "hosts: added $name"
-  else say "hosts: /etc/hosts is NOT writable, $name not added"; fi
+  own_name "$name" /etc/hosts && say "hosts: $name is this app" || say "hosts: could not write $name"
 done
 
 umask 077
@@ -53,4 +60,5 @@ initiate() {
 initiate &
 
 exec env -u MONGO_ROOT_PASSWORD -u COPY_KEY_SECRET gosu mongodb mongod --replSet=rs0 --oplogSize=512 --bind_ip_all --port=27017 \
-  --keyFile="$KEYFILE" --dbpath="$DATA" --wiredTigerCacheSizeGB=0.5
+  --keyFile="$KEYFILE" --dbpath="$DATA" --wiredTigerCacheSizeGB=0.5 \
+  --setParameter shutdownTimeoutMillisForSignaledShutdown=2000
