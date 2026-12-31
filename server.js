@@ -1,0 +1,70 @@
+// Trial client: connects to the MongoDB trial app through its private name.
+// The password comes from a secret variable and is never returned or logged.
+const http = require('http');
+const { MongoClient } = require('mongodb');
+
+const host = process.env.MONGO_HOST;           // the name the apps use, without port
+const password = process.env.MONGO_ROOT_PASSWORD;
+const url = (mode) => `mongodb://root:${encodeURIComponent(password)}@${host}:27017/trial?authSource=admin` +
+  (mode === 'rs' ? '&replicaSet=rs0' : '&directConnection=true');
+
+const state = { running: false, sent: 0, acked: 0, lastAcked: 0, errors: 0, lastError: '', lastErrorAt: '', started: '' };
+let writer;
+
+async function withClient(mode, fn) {
+  const client = new MongoClient(url(mode), { serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000 });
+  const t0 = Date.now();
+  try { await client.connect(); return { ms: Date.now() - t0, ...(await fn(client)) }; }
+  finally { await client.close().catch(() => {}); }
+}
+
+async function connectCheck(mode) {
+  return withClient(mode, async (client) => {
+    const hello = await client.db('admin').command({ hello: 1 });
+    return { mode, setName: hello.setName, primary: hello.primary, hosts: hello.hosts, writable: hello.isWritablePrimary };
+  });
+}
+
+async function writeLoop(mode) {
+  state.running = true; state.started = new Date().toISOString();
+  writer = new MongoClient(url(mode), { serverSelectionTimeoutMS: 5000 });
+  const col = writer.db('trial').collection('writes');
+  while (state.running) {
+    const seq = ++state.sent;
+    try {
+      await col.insertOne({ _id: `${state.started}-${seq}`, run: state.started, seq, at: new Date() }, { writeConcern: { w: 'majority', j: true } });
+      state.acked++; state.lastAcked = seq;
+    } catch (e) {
+      state.errors++; state.lastError = String(e.message).slice(0, 200); state.lastErrorAt = new Date().toISOString();
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await writer.close().catch(() => {});
+}
+
+// Every acknowledged write of this run must be in the database.
+async function verify(mode) {
+  return withClient(mode, async (client) => {
+    const col = client.db('trial').collection('writes');
+    const found = await col.countDocuments({ run: state.started });
+    const top = await col.find({ run: state.started }).sort({ seq: -1 }).limit(1).toArray();
+    return { run: state.started, acked: state.acked, found, highestStored: top[0] ? top[0].seq : 0, lastAcked: state.lastAcked,
+      ackedButMissing: Math.max(0, state.acked - found) };
+  });
+}
+
+http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const mode = u.searchParams.get('mode') === 'direct' ? 'direct' : 'rs';
+  const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body) + '\n'); };
+  try {
+    if (u.pathname === '/') return send(200, { ok: true, host, hasPassword: Boolean(password) });
+    if (u.pathname === '/connect') return send(200, await connectCheck(mode));
+    if (u.pathname === '/write/start') { if (!state.running) writeLoop(mode); return send(200, { started: true, mode }); }
+    if (u.pathname === '/write/stop') { state.running = false; return send(200, state); }
+    if (u.pathname === '/write/status') return send(200, state);
+    if (u.pathname === '/write/verify') return send(200, await verify(mode));
+    send(404, { error: 'not found' });
+  } catch (e) { send(500, { error: String(e.message).slice(0, 300) }); }
+}).listen(Number(process.env.PORT || 8080), '0.0.0.0');
