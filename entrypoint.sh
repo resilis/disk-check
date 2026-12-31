@@ -53,11 +53,20 @@ initiate() {
     fi
   fi
   # A half-filled database must not replace a good copy.
-  if [ -f "$DATA/.load-open" ]; then say "NOT ready: the load of this disk did not finish"; return; fi
+  if [ -f "$DATA/.load-open" ]; then
+    while true; do say "NOT ready: the load of this disk did not finish"; sleep 60; done
+  fi
   say "ready $(date -u +%FT%TZ)"
+  # Again for some minutes: a busy log can lose a single line.
+  (for _ in $(seq 1 10); do sleep 30; say "ready"; done) &
   if [ -n "${COPY_BUCKET:-}" ]; then exec copy.sh daily; fi
 }
 initiate &
+
+# mongod writes hundreds of lines at its start, and the lines above would drown
+# in them. Warnings, errors and lines of another form pass; MONGO_LOG=all shows all.
+quiet() { exec env -i PATH="$PATH" grep --line-buffered -vE '^[{]"t":[{][^}]*[}],"s":"[ID]'; }
+[ "${MONGO_LOG:-}" = all ] || exec > >(quiet) 2>&1
 
 exec env -u MONGO_ROOT_PASSWORD -u COPY_KEY_SECRET gosu mongodb mongod --replSet=rs0 --oplogSize=512 --bind_ip_all --port=27017 \
   --keyFile="$KEYFILE" --dbpath="$DATA" --wiredTigerCacheSizeGB=0.5 \

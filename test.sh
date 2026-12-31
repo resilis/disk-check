@@ -53,5 +53,6 @@ app re -e COPY_LOAD=extra -e COPY_LOAD_PREFIX=mongo -e COPY_PREFIX=other; wait_ 
 echo "folders: $(docker exec $N-s3 ls /data/copies | tr '\n' ' ')"
 docker restart -t 60 $N-new >/dev/null; sleep 12; echo "extra copies after a restart: $(docker logs $N-new 2>&1 | grep -c 'saved extra')"
 echo "== 5 a copy that is not there: never ready, never saved"; app bad -e COPY_LOAD=nothing; wait_ bad 'NOT ready'; docker restart -t 60 $N-bad >/dev/null; sleep 12; docker logs $N-bad 2>&1 | grep -E 'NOT ready|FAILED|saved'
+echo "== 5b the log: $(docker logs $N-new 2>&1 | wc -l) lines, of these informational ones of mongod: $(docker logs $N-new 2>&1 | grep -c '"s":"I"'), repeated verdicts: $(docker logs $N-old 2>&1 | grep -c '^trial-entrypoint: ready$')"
 echo "== 6 secrets in process lists, environment of mongod or logs"
 docker exec $N-new sh -c 'cat /proc/[0-9]*/cmdline | tr "\0" " "; gosu mongodb cat /proc/1/environ | tr "\0" "\n"' | grep -cF -e "$SECRET" -e "$PW"; for c in old new re bad; do docker logs $N-$c 2>&1 | grep -cF -e "$SECRET" -e "$PW"; done | tr '\n' ' '; echo
