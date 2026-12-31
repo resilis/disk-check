@@ -2,6 +2,7 @@
 # Copies of the whole MongoDB, users included, in a bucket of its own.
 #   copy.sh save <object>   dump, upload, and compare the size that arrived
 #   copy.sh load <object>   fill an empty set from an object
+#   copy.sh sums            print a checksum of every database
 #   copy.sh daily           save once a day, for as long as the app runs
 # Seven days and twelve months stay, because an object of the same name is
 # replaced. So the key needs no right to delete.
@@ -34,14 +35,26 @@ save() {
 
 load() {
   local object=$1
-  s3 "$object" --output "$WORK/dump"
+  # It may come from another folder than the one this app saves to.
+  COPY_PREFIX=${COPY_LOAD_PREFIX:-${COPY_PREFIX:-mongo}} s3 "$object" --output "$WORK/dump"
   # The user of MONGO_ROOT_PASSWORD exists already and stays as it is.
   tool mongorestore --quiet --oplogReplay --gzip --archive="$WORK/dump" --stopOnError
   rm -f "$WORK/dump"
   say "loaded $object"
+  sums || say "no checksum: the data is loaded, compare it another way"
 }
 
+sums() { mongosh --quiet --norc --host 127.0.0.1 --port 27017 --file /usr/local/lib/mongo-sums.js; }
+
 daily() {
+  # One extra copy when COPY_NOW names a new object. A name that the daily
+  # copies use is refused: they would replace it.
+  if [ -n "${COPY_NOW:-}" ] && [ "$(cat "$DATA/.copy-now" 2>/dev/null)" != "$COPY_NOW" ]; then
+    case $COPY_NOW in
+      day-*|month-*) say "COPY_NOW may not be $COPY_NOW" ;;
+      *) if "$0" save "$COPY_NOW"; then echo "$COPY_NOW" > "$DATA/.copy-now"; sums || true; else say "the copy $COPY_NOW FAILED"; fi ;;
+    esac
+  fi
   while true; do
     local today; today=$(date -u +%F)
     if [ "$(cat "$DATA/.copy-day" 2>/dev/null)" != "$today" ]; then

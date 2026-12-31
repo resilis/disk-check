@@ -21,11 +21,13 @@ sh_ old 'const s=db.getSiblingDB("school"); for(let b=0;b<200;b++){s.pupils.inse
  s.createCollection("rules",{validator:{a:{$gt:0}}});
  db.getSiblingDB("admin").createRole({role:"reader2",privileges:[{resource:{db:"school",collection:""},actions:["find"]}],roles:[]});
  s.createUser({user:"backend",pwd:"back-pw",roles:["readWrite"]}); db.getSiblingDB("admin").createUser({user:"report",pwd:"rep-pw",roles:["reader2"]}); "seeded"'
-FP='const s=db.getSiblingDB("school"); JSON.stringify([s.runCommand({dbHash:1}).collections, s.pupils.countDocuments({}), s.pupils.getIndexes().map(i=>i.name), s.log.isCapped(), s.some.countDocuments({}), s.getCollectionInfos({name:"rules"})[0].options.validator, s.getUsers().users.map(u=>u.user), db.getSiblingDB("admin").getUsers().users.map(u=>u.user).sort()])'
+FP='const s=db.getSiblingDB("school"); JSON.stringify([s.runCommand({dbHash:1}).collections, s.pupils.countDocuments({}), s.pupils.getIndexes().map(i=>i.name).sort(), s.log.isCapped(), s.some.countDocuments({}), s.getCollectionInfos({name:"rules"})[0].options.validator, s.getUsers().users.map(u=>u.user), db.getSiblingDB("admin").getUsers().users.map(u=>u.user).sort()])'
 A=$(sh_ old "$FP")
 E="-e COPY_ENDPOINT=http://$N-s3:9000 -e COPY_REGION=us-east-1 -e COPY_BUCKET=copies -e COPY_KEY_ID=copyuser"
 t=$(date +%s); docker exec -e MONGO_ROOT_USER=root $E -e COPY_KEY_SECRET="$SECRET" $N-old copy.sh save move; echo "save took $(( $(date +%s)-t )) s"
 echo "== 1 new app loads the copy"; t=$(date +%s); app new -e COPY_LOAD=move; wait_ new 'trial-entrypoint: ready' && echo "ready after $(( $(date +%s)-t )) s"
+sums() { docker logs $N-new 2>&1 | grep 'mongo-copy: sum'; }; O=$(docker exec -e MONGO_ROOT_USER=root $N-old copy.sh sums)
+[ -n "$O" ] && [ "$O" = "$(sums)" ] && echo "SAME sums: $O" || { echo "SUMS DIFFERENT"; echo "$O"; sums; }
 B=$(sh_ new "$FP"); [ "$A" = "$B" ] && echo "SAME content, indexes, view, rules, users" || { echo DIFFERENT; echo "$A"; echo "$B"; }
 docker exec $N-new mongosh --quiet "mongodb://backend:back-pw@shop-db-service:27017/school?replicaSet=rs0" --eval 'db.pupils.insertOne({n:-1}); "customer user writes: "+db.pupils.countDocuments({n:-1})' 2>&1 | tail -1
 docker exec $N-new mongosh --quiet "mongodb://report:rep-pw@shop-db-service:27017/school?replicaSet=rs0&authSource=admin" --eval '"own role reads: "+db.pupils.countDocuments({n:1}); ' 2>&1 | tail -1
@@ -41,7 +43,15 @@ docker exec -d -e PW="$PW" $N-new mongosh --quiet --host 127.0.0.1 --eval 'db.ge
 sleep 2; docker exec $N-new sh -c 'rm /data/.copy-day'; docker exec -e MONGO_ROOT_USER=root $N-new copy.sh save again; sleep 8
 sh_ new 'const c=db.getSiblingDB("school").live; "written in all: "+c.countDocuments({})'
 app re -e COPY_LOAD=again; wait_ re 'trial-entrypoint: ready'; sh_ re 'const c=db.getSiblingDB("school").live; const n=c.countDocuments({}); "in the copy: "+n+", without a gap: "+(n>0 && c.countDocuments({i:{$lt:n}})===n)'
+for i in $(seq 1 60); do [ "$(sh_ new 'db.getSiblingDB("school").live.countDocuments({})')" = 4000 ] && break; sleep 1; done # the writer has ended
 for c in new re; do sh_ $c 'db.getSiblingDB("school").live.drop()' >/dev/null; done; X=$(sh_ new "$FP"); Y=$(sh_ re "$FP"); [ "$X" = "$Y" ] && echo "SAME as the running one" || { echo DIFFERENT; echo "$X"; echo "$Y"; }
+echo "== 4b an extra copy on request, loaded from another folder"
+docker rm -f $N-re >/dev/null; docker volume rm $N-re >/dev/null; docker rm -f $N-new >/dev/null
+app new -e COPY_NOW=extra; wait_ new 'mongo-copy: sum'; docker logs $N-new 2>&1 | grep -E 'saved extra|mongo-copy: sum'
+app re -e COPY_LOAD=extra -e COPY_LOAD_PREFIX=mongo -e COPY_PREFIX=other; wait_ re 'saved month-'; docker logs $N-re 2>&1 | grep -E 'loaded|saved|mongo-copy: sum'
+[ "$(docker logs $N-new 2>&1 | grep 'mongo-copy: sum')" = "$(docker logs $N-re 2>&1 | grep 'mongo-copy: sum')" ] && echo "SAME sums" || echo "SUMS DIFFERENT"
+echo "folders: $(docker exec $N-s3 ls /data/copies | tr '\n' ' ')"
+docker restart -t 60 $N-new >/dev/null; sleep 12; echo "extra copies after a restart: $(docker logs $N-new 2>&1 | grep -c 'saved extra')"
 echo "== 5 a copy that is not there: never ready, never saved"; app bad -e COPY_LOAD=nothing; wait_ bad 'NOT ready'; docker restart -t 60 $N-bad >/dev/null; sleep 12; docker logs $N-bad 2>&1 | grep -E 'NOT ready|FAILED|saved'
 echo "== 6 secrets in process lists, environment of mongod or logs"
 docker exec $N-new sh -c 'cat /proc/[0-9]*/cmdline | tr "\0" " "; gosu mongodb cat /proc/1/environ | tr "\0" "\n"' | grep -cF -e "$SECRET" -e "$PW"; for c in old new re bad; do docker logs $N-$c 2>&1 | grep -cF -e "$SECRET" -e "$PW"; done | tr '\n' ' '; echo
