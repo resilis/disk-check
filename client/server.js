@@ -25,20 +25,24 @@ async function connectCheck(mode) {
   });
 }
 
-async function writeLoop(mode) {
+async function writeLoop(mode, defaults, pauseMs) {
+  Object.assign(state, { sent: 0, acked: 0, lastAcked: 0, errors: 0, lastError: '', lastErrorAt: '' });
   state.running = true; state.started = new Date().toISOString();
+  // defaults: no write concern from us, so the driver's and the set's defaults decide.
+  state.writeConcern = defaults ? 'driver defaults' : 'majority, journal';
+  const options = defaults ? {} : { writeConcern: { w: 'majority', j: true } };
   writer = new MongoClient(url(mode), { serverSelectionTimeoutMS: 5000 });
   const col = writer.db('trial').collection('writes');
   while (state.running) {
     const seq = ++state.sent;
     try {
-      await col.insertOne({ _id: `${state.started}-${seq}`, run: state.started, seq, at: new Date() }, { writeConcern: { w: 'majority', j: true } });
+      await col.insertOne({ _id: `${state.started}-${seq}`, run: state.started, seq, at: new Date() }, options);
       state.acked++; state.lastAcked = seq;
     } catch (e) {
       state.errors++; state.lastError = String(e.message).slice(0, 200); state.lastErrorAt = new Date().toISOString();
       await new Promise((r) => setTimeout(r, 500));
     }
-    await new Promise((r) => setTimeout(r, 20));
+    if (pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
   }
   await writer.close().catch(() => {});
 }
@@ -61,7 +65,8 @@ http.createServer(async (req, res) => {
   try {
     if (u.pathname === '/') return send(200, { ok: true, host, hasPassword: Boolean(password) });
     if (u.pathname === '/connect') return send(200, await connectCheck(mode));
-    if (u.pathname === '/write/start') { if (!state.running) writeLoop(mode); return send(200, { started: true, mode }); }
+    if (u.pathname === '/write/start') { const defaults = u.searchParams.get('wc') === 'default'; const pause = u.searchParams.has('pause') ? Number(u.searchParams.get('pause')) : 20;
+      if (!state.running) writeLoop(mode, defaults, pause); return send(200, { started: true, mode, defaults, pause }); }
     if (u.pathname === '/write/stop') { state.running = false; return send(200, state); }
     if (u.pathname === '/write/status') return send(200, state);
     if (u.pathname === '/write/verify') return send(200, await verify(mode));
