@@ -9,7 +9,7 @@ PW='p"w\x '"$(openssl rand -hex 8)"; SECRET=$(openssl rand -hex 20); KEY=$(opens
 docker run -d --name $N-s3 --network $N --memory 512m -e MINIO_ROOT_USER=copyuser -e MINIO_ROOT_PASSWORD="$SECRET" --entrypoint sh $MINIO -c 'mkdir -p /data/copies && minio server /data' >/dev/null
 app() { # app <name> <env...>
   local n=$1; shift
-  docker run -d --name $N-$n --hostname $n --network $N --memory 2g -v $N-$n:/data -e MONGO_KEY="$KEY" -e MONGO_ROOT_PASSWORD="$PW" -e MONGO_MEMBER_HOST=shop-db-service \
+  docker run -d --name $N-$n --hostname $n --network $N --memory 2g -e COPY_LOAD_WAIT=3 -v $N-$n:/data -e MONGO_KEY="$KEY" -e MONGO_ROOT_PASSWORD="$PW" -e MONGO_MEMBER_HOST=shop-db-service \
    -e COPY_ENDPOINT=http://$N-s3:9000 -e COPY_REGION=us-east-1 -e COPY_BUCKET=copies -e COPY_KEY_ID=copyuser -e COPY_KEY_SECRET="$SECRET" "$@" $IMG >/dev/null; }
 sh_() { docker exec -i -e PW="$PW" $N-$1 mongosh --quiet --host 127.0.0.1 --norc --eval 'db.getSiblingDB("admin").auth("root",process.env.PW);'"$2" 2>&1 | tail -${3:-1}; }
 wait_() { for i in $(seq 1 180); do docker logs $N-$1 2>&1 | grep -qE "$2" && return 0; sleep 1; done; echo "TIMEOUT $1: $2"; docker logs $N-$1 2>&1 | grep -E 'trial-entry|mongo-copy|curl|Failed' | tail; return 1; }

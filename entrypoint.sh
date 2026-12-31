@@ -32,6 +32,36 @@ unset MONGO_KEY
 chown mongodb:mongodb "$DATA"
 say "disk: $(df -k "$DATA" | awk 'NR==2{print "size_kb="$2" used_kb="$3}') set_marker=$([ -f "$DATA/.rs-initiated" ] && echo yes || echo no)"
 
+# The host puts an app to sleep that nobody calls, and a load is no call. An app
+# can only be marked keep-awake once its deployment succeeded, so before a load
+# the port is open and the disk stays untouched for longer than that limit. An
+# app that is stopped meanwhile begins the wait anew and has lost nothing.
+wait_for_keep_awake() {
+  local left=${COPY_LOAD_WAIT:-90} port
+  # It takes connections and closes them.
+  perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(LocalPort => 27017, Listen => 16, ReuseAddr => 1) or die "port: $!";
+    while (1) { my $c = $s->accept or next; close $c }' &
+  port=$!
+  trap 'kill "$port" 2>/dev/null; say "stopped before the load: the disk is untouched"; exit 0' TERM INT
+  # COPY_LOAD=hold only holds the place: a good deployment on an untouched disk.
+  while [ "$COPY_LOAD" = hold ]; do
+    say "HOLDING: no database yet, the disk is untouched"
+    sleep 300 & wait $!
+  done
+  while [ "$left" -gt 0 ]; do
+    say "the load starts in $left s: mark the app keep-awake now"
+    sleep "$((left < 10 ? left : 10))" & wait $!
+    left=$((left - 10))
+  done
+  trap - TERM INT
+  kill "$port"; wait "$port" 2>/dev/null || true
+  say "the wait is over, the load begins"
+}
+if [ -n "${COPY_LOAD:-}" ] && [ ! -f "$DATA/.rs-initiated" ] && [ ! -f "$DATA/.load-open" ]; then
+  wait_for_keep_awake
+fi
+
 initiate() {
   for _ in $(seq 1 120); do
     mongosh --quiet --host 127.0.0.1 --port 27017 --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 && break
