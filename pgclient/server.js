@@ -13,6 +13,9 @@ function settings(query) {
     host, port: Number(u.port || 5432), user: decodeURIComponent(u.username),
     password: decodeURIComponent(u.password), database: u.pathname.slice(1),
     ssl: ssl ? { rejectUnauthorized: query.get('verify') === '1' } : false,
+    // The string of a shared database may carry "options" (its project). An
+    // old internal name is used without it: options=0 leaves it out.
+    options: (query.get('options') || process.env.PG_OPTIONS) === '0' ? undefined : (u.searchParams.get('options') || undefined),
     connectionTimeoutMillis: 10000, wantSsl: ssl,
   };
 }
@@ -33,7 +36,7 @@ async function connect(query) {
     const r = await client.query(`select current_setting('server_version') as version,
       (select ssl from pg_stat_ssl where pid = pg_backend_pid()) as ssl,
       (select count(*) from pg_catalog.pg_tables where schemaname = 'public') as public_tables`);
-    return { ok: true, host: s.host, port: s.port, askedSsl: s.wantSsl, connectMs, ms: Date.now() - t0, ...r.rows[0] };
+    return { ok: true, host: s.host, port: s.port, askedSsl: s.wantSsl, sentOptions: Boolean(s.options), connectMs, ms: Date.now() - t0, ...r.rows[0] };
   } finally { await client.end().catch(() => {}); }
 }
 
