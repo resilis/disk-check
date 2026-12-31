@@ -70,6 +70,11 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/write/stop') { state.running = false; return send(200, state); }
     if (u.pathname === '/write/status') return send(200, state);
     if (u.pathname === '/write/verify') return send(200, await verify(mode));
+    if (u.pathname === '/count') return send(200, await withClient(mode, async (client) => {
+      const col = client.db('trial').collection('writes');
+      const runs = await col.aggregate([{ $group: { _id: '$run', n: { $sum: 1 }, top: { $max: '$seq' } } }, { $sort: { _id: 1 } }]).toArray();
+      return { total: await col.countDocuments({}), runs: runs.map((r) => ({ run: r._id, n: r.n, top: r.top })) };
+    }));
     send(404, { error: 'not found' });
   } catch (e) { send(500, { error: String(e.message).slice(0, 300) }); }
 }).listen(Number(process.env.PORT || 8080), '0.0.0.0');
