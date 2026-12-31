@@ -58,6 +58,20 @@ wait_for_keep_awake() {
   kill "$port"; wait "$port" 2>/dev/null || true
   say "the wait is over, the load begins"
 }
+# The platform may start an app twice for one deployment, and stop the first one
+# in the middle of a load. .load-open means that this disk was never ready, so
+# nobody used it: what is there goes aside, nothing is deleted, and the load
+# begins again. .load-open goes last, so a stop in between is noticed too.
+if [ -n "${COPY_LOAD:-}" ] && [ "$COPY_LOAD" != hold ] && [ -f "$DATA/.load-open" ]; then
+  tries=$(find "$DATA" -maxdepth 1 -name '.unfinished-*' | wc -l)
+  if [ "$tries" -lt "${COPY_LOAD_TRIES:-3}" ]; then
+    aside=$(mktemp -d "$DATA/.unfinished-$((tries + 1))-XXXXXX")
+    find "$DATA" -mindepth 1 -maxdepth 1 ! -name '.unfinished-*' ! -name lost+found ! -name db ! -name configdb ! -name .load-open -exec mv -t "$aside" {} +
+    sync
+    mv "$DATA/.load-open" "$aside/"
+    say "a load was cut off: set aside in $(basename "$aside"), loading again"
+  fi
+fi
 if [ -n "${COPY_LOAD:-}" ] && [ ! -f "$DATA/.rs-initiated" ] && [ ! -f "$DATA/.load-open" ]; then
   wait_for_keep_awake
 fi
