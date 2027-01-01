@@ -61,5 +61,19 @@ http.createServer(async (req, res) => {
     }
     catch (e) { return send(502, { ok: false, host: url.searchParams.get('host') || process.env.PG_HOST || '(from the string)', error: clean(e.message), code: e.code || '' }); }
   }
+  // Test rows for a database move: /fill?rows=N adds rows, /sum reads them all.
+  if (url.pathname === '/fill' || url.pathname === '/sum') {
+    const client = new Client(settings(url.searchParams));
+    try {
+      await client.connect();
+      if (url.pathname === '/fill') {
+        await client.query('create table if not exists move_check (id bigserial primary key, at timestamptz not null default clock_timestamp(), body text not null, unique (id, body))');
+        await client.query("insert into move_check (body) select md5(random()::text) || ' äöü ' || repeat('x', (random() * 400)::int) from generate_series(1, $1::int)", [Math.min(Number(url.searchParams.get('rows')) || 1, 200000)]);
+      }
+      const r = await client.query("select count(*)::int as rows, max(id)::int as last_id, md5(string_agg(md5(id || at::text || body), '' order by id)) as sum, pg_database_size(current_database())::bigint as bytes, (select last_value from move_check_id_seq)::int as next from move_check");
+      return send(200, r.rows[0]);
+    } catch (e) { return send(502, { error: clean(e.message), code: e.code || '' }); }
+    finally { await client.end().catch(() => {}); }
+  }
   send(404, { error: 'not found' });
 }).listen(Number(process.env.PORT || 8080), () => console.log('pg-trial-client listening'));
