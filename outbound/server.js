@@ -80,6 +80,20 @@ http.createServer(async (request, response) => {
   if (url.pathname === '/ip') {
     return send(200, { at: new Date().toISOString(), answers: [await seenAddress('checkip.amazonaws.com', '/'), await seenAddress('api.ipify.org', '/')] });
   }
+  if (url.pathname === '/fresh') {
+    // A new connection with a full answer, or the error, within 3 seconds.
+    return send(200, await new Promise((resolve) => {
+      const started = Date.now();
+      const call = https.get({ host: 'checkip.amazonaws.com', path: '/', family: 4, agent: false, headers: { connection: 'close' } }, (answer) => {
+        let body = '';
+        answer.on('data', (chunk) => { body += chunk; });
+        answer.on('end', () => resolve({ started, seen: body.trim().slice(0, 64), ms: Date.now() - started }));
+      });
+      const limit = setTimeout(() => call.destroy(new Error('timeout')), 3000);
+      call.on('close', () => clearTimeout(limit));
+      call.on('error', (error) => resolve({ started, error: error.code || error.message, ms: Date.now() - started }));
+    }));
+  }
   if (url.pathname === '/tcp') {
     const port = Number(url.searchParams.get('port'));
     const host = url.searchParams.get('host') || '';
